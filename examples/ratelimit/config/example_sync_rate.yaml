@@ -1,0 +1,36 @@
+---
+# Example configuration showing Kong-style write coalescing via sync_rate.
+#
+# Rules under this domain show three patterns:
+#   1. tenant_id=acme: a high-RPS rule with sync_rate=0.1 (flush every 100ms).
+#      With 10k req/s and N replicas, worst-case overshoot is ~ R*sync_rate*(N-1)/N
+#      hits per window — for N=20 that's ~950 hits (~9.5%).
+#   2. tenant_id=billing: a low-RPS rule with no sync_rate (exact accounting).
+#      sync_rate is per-rule opt-in; rules without it keep their current Redis-on-
+#      every-request behavior.
+#   3. global_quota: a quota_mode rule that cannot use sync_rate (rejected at
+#      config load if you try). Quota tracking requires exact accounting.
+#
+# To enable any of this, run the service with SYNC_RATE_ENABLED=true. With the
+# master switch off, sync_rate is ignored and all rules behave as before.
+domain: example_sync_rate
+descriptors:
+  - key: tenant_id
+    value: acme
+    rate_limit:
+      unit: second
+      requests_per_unit: 10000
+      sync_rate: 0.1
+
+  - key: tenant_id
+    value: billing
+    rate_limit:
+      unit: second
+      requests_per_unit: 100
+
+  - key: tenant_id
+    value: free_tier
+    rate_limit:
+      unit: second
+      requests_per_unit: 50000
+      sync_rate: 0.2

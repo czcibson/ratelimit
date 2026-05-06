@@ -1,0 +1,9 @@
+domain: test-domain
+descriptors:
+  - key: tenant_id
+    value: bad
+    quota_mode: true
+    rate_limit:
+      unit: second
+      requests_per_unit: 100
+      sync_rate: 0.1

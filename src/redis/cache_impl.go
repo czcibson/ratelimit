@@ -28,7 +28,7 @@ func NewRateLimiterCacheImplFromSettings(s settings.Settings, localCache *freeca
 		s.RedisPoolOnEmptyBehavior, s.RedisSentinelAuth)
 	closer.Closers = append(closer.Closers, otherPool)
 
-	return NewFixedRateLimitCacheImpl(
+	inner := NewFixedRateLimitCacheImpl(
 		otherPool,
 		perSecondPool,
 		timeSource,
@@ -39,5 +39,27 @@ func NewRateLimiterCacheImplFromSettings(s settings.Settings, localCache *freeca
 		s.CacheKeyPrefix,
 		statsManager,
 		s.StopCacheKeyIncrementWhenOverlimit,
-	), closer
+	)
+
+	if !s.SyncRateEnabled {
+		return inner, closer
+	}
+
+	// Wrap with write-coalescing decorator. Per-rule passthrough still applies
+	// (rules without sync_rate > 0 route directly to the inner cache).
+	coalesce := NewCoalescingCache(
+		inner,
+		otherPool,
+		perSecondPool,
+		timeSource,
+		s.CacheKeyPrefix,
+		jitterRand,
+		expirationJitterMaxSeconds,
+		localCache,
+		s.NearLimitRatio,
+		s,
+		statsManager,
+	)
+	closer.Closers = append(closer.Closers, coalesce)
+	return coalesce, closer
 }

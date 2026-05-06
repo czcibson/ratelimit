@@ -24,6 +24,9 @@ type YamlRateLimit struct {
 	Unlimited       bool `yaml:"unlimited"`
 	Name            string
 	Replaces        []yamlReplaces
+	// SyncRate enables Kong-style write coalescing for this rule when > 0.
+	// Value is in seconds (e.g. 0.1 = flush every 100ms). See RateLimit.SyncRateSeconds.
+	SyncRate float64 `yaml:"sync_rate"`
 }
 
 type YamlDescriptor struct {
@@ -88,6 +91,7 @@ var validKeys = map[string]bool{
 	"value_to_metric":   true,
 	"share_threshold":   true,
 	"metadata":          true,
+	"sync_rate":         true,
 }
 
 // Create a new rate limit config entry.
@@ -122,8 +126,13 @@ func (this *rateLimitDescriptor) dump() string {
 	ret := ""
 	if this.limit != nil {
 		ret += fmt.Sprintf(
-			"%s: unit=%s requests_per_unit=%d, shadow_mode: %t, quota_mode: %t\n", this.limit.FullKey,
-			this.limit.Limit.Unit.String(), this.limit.Limit.RequestsPerUnit, this.limit.ShadowMode, this.limit.QuotaMode)
+			"%s: unit=%s requests_per_unit=%d, shadow_mode: %t, quota_mode: %t", this.limit.FullKey,
+			this.limit.Limit.Unit.String(), this.limit.Limit.RequestsPerUnit, this.limit.ShadowMode, this.limit.QuotaMode,
+		)
+		if this.limit.SyncRateSeconds > 0 {
+			ret += fmt.Sprintf(", sync_rate: %g", this.limit.SyncRateSeconds)
+		}
+		ret += "\n"
 	}
 	for _, descriptor := range this.descriptors {
 		ret += descriptor.dump()
@@ -257,7 +266,8 @@ func (this *rateLimitDescriptor) loadDescriptors(config RateLimitConfigToLoad, p
 		newParentKey := parentKey + finalKey
 		if _, present := this.descriptors[finalKey]; present {
 			panic(newRateLimitConfigError(
-				config.Name, fmt.Sprintf("duplicate descriptor composite key '%s'", newParentKey)))
+				config.Name, fmt.Sprintf("duplicate descriptor composite key '%s'", newParentKey),
+			))
 		}
 
 		var rateLimit *RateLimit = nil
@@ -272,12 +282,33 @@ func (this *rateLimitDescriptor) loadDescriptors(config RateLimitConfigToLoad, p
 				if validUnit {
 					panic(newRateLimitConfigError(
 						config.Name,
-						"should not specify rate limit unit when unlimited"))
+						"should not specify rate limit unit when unlimited",
+					))
 				}
 			} else if !validUnit {
 				panic(newRateLimitConfigError(
 					config.Name,
-					fmt.Sprintf("invalid rate limit unit '%s'", descriptorConfig.RateLimit.Unit)))
+					fmt.Sprintf("invalid rate limit unit '%s'", descriptorConfig.RateLimit.Unit),
+				))
+			}
+
+			syncRate := descriptorConfig.RateLimit.SyncRate
+			if syncRate < 0 {
+				panic(newRateLimitConfigError(config.Name, "sync_rate must be >= 0"))
+			}
+			if syncRate > 0 {
+				if unlimited {
+					panic(newRateLimitConfigError(config.Name, "sync_rate is incompatible with unlimited"))
+				}
+				if descriptorConfig.QuotaMode {
+					panic(newRateLimitConfigError(config.Name, "sync_rate is incompatible with quota_mode"))
+				}
+				if pb.RateLimitResponse_RateLimit_Unit(value) != pb.RateLimitResponse_RateLimit_SECOND {
+					panic(newRateLimitConfigError(
+						config.Name,
+						fmt.Sprintf("sync_rate currently only supports unit 'second', got '%s'", descriptorConfig.RateLimit.Unit),
+					))
+				}
 			}
 
 			replaces := make([]string, len(descriptorConfig.RateLimit.Replaces))
@@ -290,9 +321,11 @@ func (this *rateLimitDescriptor) loadDescriptors(config RateLimitConfigToLoad, p
 				statsManager.NewStats(newParentKey), unlimited, descriptorConfig.ShadowMode, descriptorConfig.QuotaMode,
 				descriptorConfig.RateLimit.Name, replaces, descriptorConfig.DetailedMetric,
 			)
+			rateLimit.SyncRateSeconds = syncRate
 			rateLimitDebugString = fmt.Sprintf(
-				" ratelimit={requests_per_unit=%d, unit=%s, unlimited=%t, shadow_mode=%t, quota_mode=%t}", rateLimit.Limit.RequestsPerUnit,
-				rateLimit.Limit.Unit.String(), rateLimit.Unlimited, rateLimit.ShadowMode, rateLimit.QuotaMode)
+				" ratelimit={requests_per_unit=%d, unit=%s, unlimited=%t, shadow_mode=%t, quota_mode=%t, sync_rate=%g}", rateLimit.Limit.RequestsPerUnit,
+				rateLimit.Limit.Unit.String(), rateLimit.Unlimited, rateLimit.ShadowMode, rateLimit.QuotaMode, rateLimit.SyncRateSeconds,
+			)
 
 			for _, replaces := range descriptorConfig.RateLimit.Replaces {
 				if replaces.Name == "" {
@@ -309,7 +342,8 @@ func (this *rateLimitDescriptor) loadDescriptors(config RateLimitConfigToLoad, p
 			if !strings.Contains(finalKey, "*") {
 				panic(newRateLimitConfigError(
 					config.Name,
-					fmt.Sprintf("share_threshold can only be used with wildcard values (containing '*'), but found key '%s'", finalKey)))
+					fmt.Sprintf("share_threshold can only be used with wildcard values (containing '*'), but found key '%s'", finalKey),
+				))
 			}
 		}
 
@@ -336,7 +370,8 @@ func (this *rateLimitDescriptor) loadDescriptors(config RateLimitConfigToLoad, p
 		}
 
 		logger.Debugf(
-			"loading descriptor: key=%s%s", newParentKey, rateLimitDebugString)
+			"loading descriptor: key=%s%s", newParentKey, rateLimitDebugString,
+		)
 		newDescriptor := &rateLimitDescriptor{
 			descriptors:     map[string]*rateLimitDescriptor{},
 			limit:           rateLimit,
@@ -390,6 +425,8 @@ func validateYamlKeys(fileName string, config_map map[interface{}]interface{}) {
 		case int:
 		// bool is a leaf type in ratelimit config. No need to keep validating.
 		case bool:
+		// float is a leaf type in ratelimit config (e.g. sync_rate). No need to keep validating.
+		case float64, float32:
 		// nil case is an incorrectly formed yaml. However, because this function's purpose is to validate
 		// the yaml's keys we don't panic here.
 		case nil:
@@ -413,7 +450,8 @@ func (this *rateLimitConfigImpl) loadConfig(config RateLimitConfigToLoad) {
 	if _, present := this.domains[root.Domain]; present {
 		if !this.mergeDomainConfigs {
 			panic(newRateLimitConfigError(
-				config.Name, fmt.Sprintf("duplicate domain '%s' in config file", root.Domain)))
+				config.Name, fmt.Sprintf("duplicate domain '%s' in config file", root.Domain),
+			))
 		}
 
 		logger.Debugf("patching domain: %s", root.Domain)
@@ -590,6 +628,7 @@ func (this *rateLimitConfigImpl) GetLimit(
 					// Initialize ShareThresholdKeyPattern with correct length, empty strings for entries without share_threshold
 					ShareThresholdKeyPattern: nil,
 					Metadata:                 nextDescriptor.metadata,
+					SyncRateSeconds:          originalLimit.SyncRateSeconds,
 				}
 				// Apply all tracked share_threshold patterns when we find the rate_limit
 				// This works whether the rate_limit is at the wildcard level or deeper
@@ -612,10 +651,12 @@ func (this *rateLimitConfigImpl) GetLimit(
 			descriptorsMap = nextDescriptor.descriptors
 		} else {
 			if rateLimit != nil && rateLimit.DetailedMetric {
-				// Preserve ShareThresholdKeyPattern when recreating rate limit
+				// Preserve ShareThresholdKeyPattern and SyncRateSeconds when recreating rate limit
 				originalShareThresholdKeyPattern := rateLimit.ShareThresholdKeyPattern
+				originalSyncRateSeconds := rateLimit.SyncRateSeconds
 				rateLimit = NewRateLimit(rateLimit.Limit.RequestsPerUnit, rateLimit.Limit.Unit, this.statsManager.NewStats(rateLimit.FullKey), rateLimit.Unlimited, rateLimit.ShadowMode, rateLimit.QuotaMode, rateLimit.Name, rateLimit.Replaces, rateLimit.DetailedMetric)
 				rateLimit.ShareThresholdKeyPattern = originalShareThresholdKeyPattern
+				rateLimit.SyncRateSeconds = originalSyncRateSeconds
 			}
 
 			break
@@ -664,8 +705,10 @@ func (this *rateLimitConfigImpl) GetLimit(
 		if enhancedKey != rateLimit.FullKey {
 			// Recreate to ensure a clean stats struct, then set to enhanced stats
 			originalShareThresholdKeyPattern := rateLimit.ShareThresholdKeyPattern
+			originalSyncRateSeconds := rateLimit.SyncRateSeconds
 			rateLimit = NewRateLimit(rateLimit.Limit.RequestsPerUnit, rateLimit.Limit.Unit, this.statsManager.NewStats(enhancedKey), rateLimit.Unlimited, rateLimit.ShadowMode, rateLimit.QuotaMode, rateLimit.Name, rateLimit.Replaces, rateLimit.DetailedMetric)
 			rateLimit.ShareThresholdKeyPattern = originalShareThresholdKeyPattern
+			rateLimit.SyncRateSeconds = originalSyncRateSeconds
 		}
 	}
 

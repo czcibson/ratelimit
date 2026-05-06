@@ -111,6 +111,21 @@ type Settings struct {
 	BackendType                        string  `envconfig:"BACKEND_TYPE" default:"redis"`
 	StopCacheKeyIncrementWhenOverlimit bool    `envconfig:"STOP_CACHE_KEY_INCREMENT_WHEN_OVERLIMIT" default:"false"`
 
+	// Sync-rate (Kong-style write coalescing) settings.
+	// When enabled, per-rule sync_rate > 0 makes replicas accumulate hits locally and
+	// flush to Redis on a configurable cadence instead of calling Redis on every request.
+	// See README.md "sync_rate (write coalescing)".
+	SyncRateEnabled bool `envconfig:"SYNC_RATE_ENABLED" default:"false"`
+	// SyncRateFlusherTick is how often the global flusher goroutine wakes up to scan for
+	// entries due for flushing. Should be smaller than the smallest configured sync_rate.
+	SyncRateFlusherTick time.Duration `envconfig:"SYNC_RATE_FLUSHER_TICK" default:"50ms"`
+	// SyncRateReaperInterval is how often the reaper goroutine evicts in-memory entries
+	// whose bucket-second window has already closed.
+	SyncRateReaperInterval time.Duration `envconfig:"SYNC_RATE_REAPER_INTERVAL" default:"30s"`
+	// SyncRateMaxBacklog caps how many hits can accumulate in pendingDelta if Redis is
+	// unavailable across multiple flush attempts. 0 means derive as 2*RequestsPerUnit.
+	SyncRateMaxBacklog uint64 `envconfig:"SYNC_RATE_MAX_BACKLOG" default:"0"`
+
 	// Settings for optional returning of custom headers
 	RateLimitResponseHeadersEnabled bool `envconfig:"LIMIT_RESPONSE_HEADERS_ENABLED" default:"false"`
 	// value: the current limit

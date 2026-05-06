@@ -31,6 +31,11 @@ type RateLimit struct {
 	// The slice index corresponds to the descriptor entry index.
 	ShareThresholdKeyPattern []string
 	Metadata                 *structpb.Struct
+	// SyncRateSeconds opts this rule into Kong-style write coalescing when > 0.
+	// Replicas accumulate hits locally and flush to Redis every SyncRateSeconds.
+	// Only valid for unit: second; incompatible with unlimited and quota_mode.
+	// Globally gated by SYNC_RATE_ENABLED.
+	SyncRateSeconds float64
 }
 
 // Interface for interacting with a loaded rate limit config.

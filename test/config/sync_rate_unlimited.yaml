@@ -1,0 +1,7 @@
+domain: test-domain
+descriptors:
+  - key: tenant_id
+    value: bad
+    rate_limit:
+      unlimited: true
+      sync_rate: 0.1

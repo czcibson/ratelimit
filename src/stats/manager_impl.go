@@ -39,6 +39,22 @@ func (this *ManagerImpl) NewStats(key string) RateLimitStats {
 	return ret
 }
 
+// Create new sync_rate stats for a descriptor. Counters live under the
+// `<key>.sync_rate.<counter>` namespace so they don't collide with standard
+// rate-limit counters and are easy to filter in dashboards.
+func (this *ManagerImpl) NewSyncRateStats(key string) SyncRateStats {
+	logger.Debugf("Creating sync_rate stats for key: '%s'", key)
+	scopeKey := utils.SanitizeStatName(key) + ".sync_rate"
+	return SyncRateStats{
+		LocalAccepted: this.rlStatsScope.NewCounter(scopeKey + ".local_accepted"),
+		LocalRejected: this.rlStatsScope.NewCounter(scopeKey + ".local_rejected"),
+		Flushes:       this.rlStatsScope.NewCounter(scopeKey + ".flushes"),
+		FlushHits:     this.rlStatsScope.NewCounter(scopeKey + ".flush_hits"),
+		FlushErrors:   this.rlStatsScope.NewCounter(scopeKey + ".flush_errors"),
+		Overshoot:     this.rlStatsScope.NewCounter(scopeKey + ".overshoot"),
+	}
+}
+
 func (this *ManagerImpl) NewDomainStats(domain string) DomainStats {
 	ret := DomainStats{}
 	domain = utils.SanitizeStatName(domain)

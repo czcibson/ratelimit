@@ -9,6 +9,10 @@ type Manager interface {
 	// NewStats provides a RateLimitStats structure associated with a given descriptorKey.
 	// Multiple calls with the same descriptorKey argument are guaranteed to be equivalent.
 	NewStats(descriptorKey string) RateLimitStats
+	// NewSyncRateStats provides a SyncRateStats structure for write-coalescing telemetry.
+	// Only called for descriptors with sync_rate > 0, so per-descriptor sync_rate counters
+	// are not registered for rules that don't use the feature.
+	NewSyncRateStats(descriptorKey string) SyncRateStats
 	// Gets stats for a domain (when no descriptors are found)
 	// Multiple calls with the same domain argument are guaranteed to be equivalent.
 	NewDomainStats(domain string) DomainStats
@@ -60,4 +64,27 @@ type RateLimitStats struct {
 type DomainStats struct {
 	Key      string
 	NotFound gostats.Counter
+}
+
+// SyncRateStats are per-descriptor counters for write-coalescing.
+// Only created for rules with sync_rate > 0.
+//
+// When sync_rate is enabled the standard counters (TotalHits, WithinLimit, OverLimit, NearLimit)
+// reflect what was *flushed to Redis*, not raw incoming requests. Use these for the local view:
+//   - LocalAccepted + LocalRejected = total incoming requests for this rule on this replica
+//   - TotalHits / (LocalAccepted + LocalRejected) = compression ratio (lower is better)
+type SyncRateStats struct {
+	// LocalAccepted: hits accepted by the local projection (added to pending delta).
+	LocalAccepted gostats.Counter
+	// LocalRejected: hits rejected by the local projection without contacting Redis.
+	LocalRejected gostats.Counter
+	// Flushes: number of successful flushes to Redis.
+	Flushes gostats.Counter
+	// FlushHits: sum of deltas flushed to Redis. Equals TotalHits at steady state.
+	FlushHits gostats.Counter
+	// FlushErrors: number of failed flushes. Delta is restored to pending and retried.
+	FlushErrors gostats.Counter
+	// Overshoot: number of flushes where the value returned from Redis exceeded the limit
+	// (i.e. another replica also overshot in the same window).
+	Overshoot gostats.Counter
 }

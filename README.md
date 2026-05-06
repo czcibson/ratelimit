@@ -59,6 +59,7 @@
   - [/json endpoint](#json-endpoint)
 - [Debug Port](#debug-port)
 - [Local Cache](#local-cache)
+- [Sync Rate (Write Coalescing)](#sync-rate-write-coalescing)
 - [Redis](#redis)
   - [Redis type](#redis-type)
   - [Connection Pool Settings](#connection-pool-settings)
@@ -1269,6 +1270,60 @@ You can specify the debug server address with the `DEBUG_HOST` and `DEBUG_PORT` 
 Ratelimit optionally uses [freecache](https://github.com/coocood/freecache) as its local caching layer, which stores the over-the-limit cache keys, and thus avoids reading the
 redis cache again for the already over-the-limit keys. The local cache size can be configured via `LocalCacheSizeInBytes` in the [settings](https://github.com/envoyproxy/ratelimit/blob/master/src/settings/settings.go).
 If `LocalCacheSizeInBytes` is 0, local cache is disabled.
+
+# Sync Rate (Write Coalescing)
+
+For high-RPS per-tenant per-second limits (e.g. `requests_per_unit: 10000`), the default
+behavior of issuing a Redis `INCRBY`+`EXPIRE` round-trip on every request puts Redis on
+the latency-critical path for every single request. Setting `sync_rate: <seconds>` on a
+rule opts that rule into Kong-style write coalescing: each replica accumulates hits
+locally and flushes the accumulated delta to Redis on the configured cadence.
+
+```yaml
+descriptors:
+  - key: tenant_id
+    value: acme
+    rate_limit:
+      unit: second
+      requests_per_unit: 10000
+      sync_rate: 0.1   # flush every 100ms
+```
+
+The feature is gated globally by `SYNC_RATE_ENABLED=true`. When the master switch is off,
+`sync_rate` is ignored and all rules behave exactly as before. With it on, only rules
+whose YAML sets `sync_rate > 0` participate; everything else still passes through to the
+existing Redis path.
+
+**Trade-off.** At sustained `R` requests per second across `N` replicas, worst-case
+overshoot per window is approximately `R * sync_rate * (N-1)/N`. For
+`requests_per_unit: 10000`, `N: 20`, `sync_rate: 0.1` the bound is roughly 950 hits
+(~9.5%). Keep `sync_rate` small (typically 0.1–0.2) for accurate-ish high-RPS limits;
+larger values trade more accuracy for fewer Redis writes. This mode is designed for
+availability protection (preventing one tenant from hurting others), not microsecond-
+accurate metering. On graceful `SIGTERM` the service drains every pending delta to
+Redis before exit.
+
+**Constraints enforced at config load.** `sync_rate > 0` requires `unit: second` (Kong
+parity; other units may be added later) and is incompatible with `unlimited: true` and
+`quota_mode: true`. `share_threshold` rules silently passthrough at runtime since their
+keys aren't deterministic enough for local accumulation.
+
+**Stats.** Each coalesced rule additionally exposes
+`<descriptor_key>.sync_rate.{local_accepted,local_rejected,flushes,flush_hits,flush_errors,overshoot}`.
+The realized compression ratio is `flush_hits / total_hits` — lower is better. The
+standard counters (`total_hits`, `within_limit`, `over_limit`, `near_limit`,
+`over_limit_with_local_cache`) keep their existing per-request semantics so dashboards
+keep working unchanged.
+
+Environment variables:
+
+- `SYNC_RATE_ENABLED` — master kill-switch. Default `false`.
+- `SYNC_RATE_FLUSHER_TICK` — how often the global flusher goroutine wakes up to scan
+  for entries due for flushing. Should be ≤ smallest configured `sync_rate`. Default `50ms`.
+- `SYNC_RATE_REAPER_INTERVAL` — how often closed-window entries are evicted from the
+  in-memory map. Default `30s`.
+- `SYNC_RATE_MAX_BACKLOG` — caps how many hits can accumulate per entry while Redis is
+  unavailable. `0` means derive as `2 * requests_per_unit`. Default `0`.
 
 # Redis
 

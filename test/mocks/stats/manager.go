@@ -48,6 +48,18 @@ func (m *MockStatManager) NewStats(key string) stats.RateLimitStats {
 	return ret
 }
 
+func (m *MockStatManager) NewSyncRateStats(key string) stats.SyncRateStats {
+	scopeKey := utils.SanitizeStatName(key) + ".sync_rate"
+	return stats.SyncRateStats{
+		LocalAccepted: m.store.NewCounter(scopeKey + ".local_accepted"),
+		LocalRejected: m.store.NewCounter(scopeKey + ".local_rejected"),
+		Flushes:       m.store.NewCounter(scopeKey + ".flushes"),
+		FlushHits:     m.store.NewCounter(scopeKey + ".flush_hits"),
+		FlushErrors:   m.store.NewCounter(scopeKey + ".flush_errors"),
+		Overshoot:     m.store.NewCounter(scopeKey + ".overshoot"),
+	}
+}
+
 func (m *MockStatManager) NewDomainStats(key string) stats.DomainStats {
 	ret := stats.DomainStats{}
 	logger.Debugf("outputing test domain stats %s", key)
